@@ -448,9 +448,15 @@ class ComicsAPI:
                             page.wait_for_load_state("domcontentloaded")
                         elif 400 <= r.status < 600:
                             print(f"HTTP error {r.status} for {url} with {browser.name}")
-                            if r.status in (403, 429):
-                                blocked.append(f"{browser.name}: HTTP {r.status}")
-                                blocked_response = r
+                            if r.status not in (403, 429):
+                                continue
+                            blocked.append(f"{browser.name}: HTTP {r.status}")
+                            blocked_response = r
+                            # A 429 is a rate limit on this client/network: every other engine
+                            # would be throttled too, so stop rather than pile on more requests
+                            # and push the Retry-After window out further.
+                            if r.status == 429:
+                                break
                             continue
                         st = page.content()
                         resp = MagicMock(spec=Response)

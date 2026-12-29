@@ -266,10 +266,14 @@ def test_playwright_unresolved_challenge_raises_blocked_error(monkeypatch):
 
 @pytest.mark.parametrize("status", [403, 429])
 def test_playwright_blocked_status_raises_blocked_error(monkeypatch, status):
-    _fake_playwright(monkeypatch, status=status, challenge=False, clears=True, html="")
+    engines = _fake_playwright(monkeypatch, status=status, challenge=False, clears=True, html="")
     with pytest.raises(comics.exceptions.ComicsBlockedError) as excinfo:
         unwrap(ComicsAPI._get_response_playwright)(_comic(), _URL)
     assert excinfo.value.status_code == status
+    if status == 429:
+        # A rate limit stops after the first engine instead of hammering the other two.
+        engines["webkit"].launch.assert_called_once()
+        engines["firefox"].launch.assert_not_called()
 
 
 def test_playwright_chromium_does_not_announce_itself_as_headless(monkeypatch):
