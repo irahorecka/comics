@@ -423,6 +423,7 @@ class ComicsAPI:
             browsers = [p.webkit, p.firefox, p.chromium]
             last_error = None
             blocked = []
+            blocked_response = None
             for browser in browsers:
                 launched_browser = None
                 try:
@@ -449,6 +450,7 @@ class ComicsAPI:
                             print(f"HTTP error {r.status} for {url} with {browser.name}")
                             if r.status in (403, 429):
                                 blocked.append(f"{browser.name}: HTTP {r.status}")
+                                blocked_response = r
                             continue
                         st = page.content()
                         resp = MagicMock(spec=Response)
@@ -467,7 +469,9 @@ class ComicsAPI:
             if blocked:
                 raise ComicsBlockedError(
                     f"GoComics blocked the request for {url} ({'; '.join(blocked)}). "
-                    "The CDN (BunnyCDN Bunny Shield) is rejecting this client or network."
+                    "The CDN (BunnyCDN Bunny Shield) is rejecting this client or network.",
+                    status_code=getattr(blocked_response, "status", None),
+                    headers=getattr(blocked_response, "headers", None),
                 )
 
             base_msg = (
@@ -519,7 +523,9 @@ class ComicsAPI:
         if r.status_code in (403, 429):
             raise ComicsBlockedError(
                 f"GoComics returned HTTP {r.status_code} for {args[0]}. "
-                "The request was blocked by BunnyCDN Bunny Shield."
+                "The request was blocked by BunnyCDN Bunny Shield.",
+                status_code=r.status_code,
+                headers=r.headers,
             )
         try:
             r.raise_for_status()

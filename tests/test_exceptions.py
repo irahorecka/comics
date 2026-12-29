@@ -168,10 +168,11 @@ def _comic():
     return ComicsAPI("foo", "Foo", datetime.date(2022, 1, 1))
 
 
-def _requests_get(monkeypatch, status_code, text):
+def _requests_get(monkeypatch, status_code, text, headers=None):
     response = SimpleNamespace(
         status_code=status_code,
         content=text.encode(),
+        headers=headers or {},
         raise_for_status=lambda: None,
     )
     monkeypatch.setattr(comics._gocomics.requests, "get", lambda *args, **kwargs: response)
@@ -181,8 +182,21 @@ def _requests_get(monkeypatch, status_code, text):
 def test_requests_blocked_status_raises_blocked_error(monkeypatch, status_code):
     """GoComics answers a missing strip with HTTP 200, so 403 and 429 are never a missing date."""
     _requests_get(monkeypatch, status_code, "")
-    with pytest.raises(comics.exceptions.ComicsBlockedError):
+    with pytest.raises(comics.exceptions.ComicsBlockedError) as excinfo:
         _comic()._get_response(_URL)
+    assert excinfo.value.status_code == status_code
+
+
+def test_requests_429_surfaces_retry_after(monkeypatch):
+    """A 429 must surface the Retry-After header so callers can back off (issue #34)."""
+    _requests_get(monkeypatch, 429, "", headers={"Retry-After": "42"})
+    with pytest.raises(comics.exceptions.ComicsBlockedError) as excinfo:
+        _comic()._get_response(_URL)
+    err = excinfo.value
+    assert err.status_code == 429
+    assert err.retry_after == 42
+    assert err.headers.get("Retry-After") == "42"
+    assert "Retry after 42 seconds" in str(err)
 
 
 def test_requests_challenge_page_raises_blocked_error(monkeypatch):
@@ -253,8 +267,9 @@ def test_playwright_unresolved_challenge_raises_blocked_error(monkeypatch):
 @pytest.mark.parametrize("status", [403, 429])
 def test_playwright_blocked_status_raises_blocked_error(monkeypatch, status):
     _fake_playwright(monkeypatch, status=status, challenge=False, clears=True, html="")
-    with pytest.raises(comics.exceptions.ComicsBlockedError):
+    with pytest.raises(comics.exceptions.ComicsBlockedError) as excinfo:
         unwrap(ComicsAPI._get_response_playwright)(_comic(), _URL)
+    assert excinfo.value.status_code == status
 
 
 def test_playwright_chromium_does_not_announce_itself_as_headless(monkeypatch):
