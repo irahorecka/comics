@@ -303,6 +303,10 @@ class ComicsAPI:
             if self._force_playwright is True:
                 # Preserve original Playwright error message for visibility
                 raise ComicsPlaywrightError(str(ex)) from ex
+            # A 429 is a rate limit: the requests fallback would only add another throttled
+            # request and mask the Retry-After, so surface the rate limit instead.
+            if isinstance(ex, ComicsBlockedError) and ex.status_code == 429:
+                raise
             return get_requests(self.url)
 
     def image_url_with_retries(self, retries=5, base_delay=0.5):
