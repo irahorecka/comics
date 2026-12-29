@@ -213,8 +213,9 @@ def test_requests_real_page_with_bunny_shield_script_is_not_blocked(monkeypatch)
 class _FakePage:
     """Playwright page stand-in. `challenge` is whether `data-pow` is set after `goto`."""
 
-    def __init__(self, status, challenge, clears, html):
+    def __init__(self, status, challenge, clears, html, ready_html=None):
         self.status, self.challenge, self.clears, self.html = status, challenge, clears, html
+        self.ready_html = ready_html
 
     def goto(self, url, timeout):
         return SimpleNamespace(status=self.status)
@@ -228,6 +229,15 @@ class _FakePage:
 
     def wait_for_load_state(self, state):
         pass
+
+    def wait_for_selector(self, selector, state=None, timeout=None):
+        # Stand in for a slow render: the real comic page (with og:image) only becomes
+        # readable once the caller waits for it. Absent that, time out like Playwright.
+        if self.ready_html is not None:
+            self.html = self.ready_html
+            return
+        if "og:image" not in self.html:
+            raise PlaywrightTimeoutError("timeout")
 
     def content(self):
         return self.html
@@ -254,6 +264,20 @@ def _fake_playwright(monkeypatch, **page_args):
 def test_playwright_waits_for_challenge_served_with_403(monkeypatch):
     """BunnyCDN serves its proof-of-work challenge with HTTP 403, which must not end the wait."""
     _fake_playwright(monkeypatch, status=403, challenge=True, clears=True, html=_REAL_PAGE)
+    resp = unwrap(ComicsAPI._get_response_playwright)(_comic(), _URL)
+    assert resp.content == _REAL_PAGE.encode()
+
+
+def test_playwright_waits_for_comic_to_render_before_reading_content(monkeypatch):
+    """Slow machines can read the page before og:image renders; wait for it first (issue #20)."""
+    _fake_playwright(
+        monkeypatch,
+        status=200,
+        challenge=True,
+        clears=True,
+        html=_CHALLENGE_PAGE,
+        ready_html=_REAL_PAGE,
+    )
     resp = unwrap(ComicsAPI._get_response_playwright)(_comic(), _URL)
     assert resp.content == _REAL_PAGE.encode()
 

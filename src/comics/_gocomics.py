@@ -462,6 +462,16 @@ class ComicsAPI:
                             if r.status == 429:
                                 break
                             continue
+                        # The comic's image is carried by an og:image meta tag rendered into the
+                        # page head. On slow machines page.content() can fire before that tag is
+                        # present, above all right after the challenge redirect, yielding challenge
+                        # or half-rendered HTML and a spurious InvalidDateError. Wait for the tag so
+                        # the content we read is the real comic page; a missing date never renders
+                        # it, so the timeout simply falls through to the usual extraction error.
+                        with contextlib.suppress(PlaywrightTimeoutError):
+                            page.wait_for_selector(
+                                "meta[property='og:image']", state="attached", timeout=10000
+                            )
                         st = page.content()
                         resp = MagicMock(spec=Response)
                         resp.status_code = 400
