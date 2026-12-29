@@ -303,6 +303,10 @@ class ComicsAPI:
             if self._force_playwright is True:
                 # Preserve original Playwright error message for visibility
                 raise ComicsPlaywrightError(str(ex)) from ex
+            # A 429 is a rate limit: the requests fallback would only add another throttled
+            # request and mask the Retry-After, so surface the rate limit instead.
+            if isinstance(ex, ComicsBlockedError) and ex.status_code == 429:
+                raise
             return get_requests(self.url)
 
     def image_url_with_retries(self, retries=5, base_delay=0.5):
@@ -423,6 +427,7 @@ class ComicsAPI:
             browsers = [p.webkit, p.firefox, p.chromium]
             last_error = None
             blocked = []
+            blocked_response = None
             for browser in browsers:
                 launched_browser = None
                 try:
@@ -447,8 +452,15 @@ class ComicsAPI:
                             page.wait_for_load_state("domcontentloaded")
                         elif 400 <= r.status < 600:
                             print(f"HTTP error {r.status} for {url} with {browser.name}")
-                            if r.status in (403, 429):
-                                blocked.append(f"{browser.name}: HTTP {r.status}")
+                            if r.status not in (403, 429):
+                                continue
+                            blocked.append(f"{browser.name}: HTTP {r.status}")
+                            blocked_response = r
+                            # A 429 is a rate limit on this client/network: every other engine
+                            # would be throttled too, so stop rather than pile on more requests
+                            # and push the Retry-After window out further.
+                            if r.status == 429:
+                                break
                             continue
                         st = page.content()
                         resp = MagicMock(spec=Response)
@@ -467,7 +479,9 @@ class ComicsAPI:
             if blocked:
                 raise ComicsBlockedError(
                     f"GoComics blocked the request for {url} ({'; '.join(blocked)}). "
-                    "The CDN (BunnyCDN Bunny Shield) is rejecting this client or network."
+                    "The CDN (BunnyCDN Bunny Shield) is rejecting this client or network.",
+                    status_code=getattr(blocked_response, "status", None),
+                    headers=getattr(blocked_response, "headers", None),
                 )
 
             base_msg = (
@@ -519,7 +533,9 @@ class ComicsAPI:
         if r.status_code in (403, 429):
             raise ComicsBlockedError(
                 f"GoComics returned HTTP {r.status_code} for {args[0]}. "
-                "The request was blocked by BunnyCDN Bunny Shield."
+                "The request was blocked by BunnyCDN Bunny Shield.",
+                status_code=r.status_code,
+                headers=r.headers,
             )
         try:
             r.raise_for_status()

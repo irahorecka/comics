@@ -168,10 +168,11 @@ def _comic():
     return ComicsAPI("foo", "Foo", datetime.date(2022, 1, 1))
 
 
-def _requests_get(monkeypatch, status_code, text):
+def _requests_get(monkeypatch, status_code, text, headers=None):
     response = SimpleNamespace(
         status_code=status_code,
         content=text.encode(),
+        headers=headers or {},
         raise_for_status=lambda: None,
     )
     monkeypatch.setattr(comics._gocomics.requests, "get", lambda *args, **kwargs: response)
@@ -181,8 +182,21 @@ def _requests_get(monkeypatch, status_code, text):
 def test_requests_blocked_status_raises_blocked_error(monkeypatch, status_code):
     """GoComics answers a missing strip with HTTP 200, so 403 and 429 are never a missing date."""
     _requests_get(monkeypatch, status_code, "")
-    with pytest.raises(comics.exceptions.ComicsBlockedError):
+    with pytest.raises(comics.exceptions.ComicsBlockedError) as excinfo:
         _comic()._get_response(_URL)
+    assert excinfo.value.status_code == status_code
+
+
+def test_requests_429_surfaces_retry_after(monkeypatch):
+    """A 429 must surface the Retry-After header so callers can back off (issue #34)."""
+    _requests_get(monkeypatch, 429, "", headers={"Retry-After": "42"})
+    with pytest.raises(comics.exceptions.ComicsBlockedError) as excinfo:
+        _comic()._get_response(_URL)
+    err = excinfo.value
+    assert err.status_code == 429
+    assert err.retry_after == 42
+    assert err.headers.get("Retry-After") == "42"
+    assert "Retry after 42 seconds" in str(err)
 
 
 def test_requests_challenge_page_raises_blocked_error(monkeypatch):
@@ -252,9 +266,14 @@ def test_playwright_unresolved_challenge_raises_blocked_error(monkeypatch):
 
 @pytest.mark.parametrize("status", [403, 429])
 def test_playwright_blocked_status_raises_blocked_error(monkeypatch, status):
-    _fake_playwright(monkeypatch, status=status, challenge=False, clears=True, html="")
-    with pytest.raises(comics.exceptions.ComicsBlockedError):
+    engines = _fake_playwright(monkeypatch, status=status, challenge=False, clears=True, html="")
+    with pytest.raises(comics.exceptions.ComicsBlockedError) as excinfo:
         unwrap(ComicsAPI._get_response_playwright)(_comic(), _URL)
+    assert excinfo.value.status_code == status
+    if status == 429:
+        # A rate limit stops after the first engine instead of hammering the other two.
+        engines["webkit"].launch.assert_called_once()
+        engines["firefox"].launch.assert_not_called()
 
 
 def test_playwright_chromium_does_not_announce_itself_as_headless(monkeypatch):
@@ -279,6 +298,25 @@ def test_blocked_error_is_not_retried(monkeypatch):
     with pytest.raises(comics.exceptions.ComicsBlockedError):
         comic.image_url_with_retries(retries=5, base_delay=0)
     assert len(calls) == 2  # Playwright, then the requests fallback; no retries
+
+
+def test_playwright_429_is_not_masked_by_requests_fallback(monkeypatch):
+    """A 429 must surface its Retry-After, not be overwritten by the requests fallback (issue #34)."""
+    calls = []
+
+    def rate_limited(self, url):
+        calls.append(url)
+        raise comics.exceptions.ComicsBlockedError(
+            "rate limited", status_code=429, headers={"Retry-After": "30"}
+        )
+
+    monkeypatch.setattr(ComicsAPI, "_get_response_playwright", rate_limited)
+    monkeypatch.setattr(ComicsAPI, "_get_response", rate_limited)
+    comic = comics.search("calvinandhobbes", date="2020-01-01")
+    with pytest.raises(comics.exceptions.ComicsBlockedError) as excinfo:
+        comic.image_url_with_retries(retries=5, base_delay=0)
+    assert excinfo.value.retry_after == 30
+    assert len(calls) == 1  # Playwright only; the requests fallback is skipped on a rate limit
 
 
 def test_blocked_error_with_force_playwright_is_a_playwright_error(monkeypatch):

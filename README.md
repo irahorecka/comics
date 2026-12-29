@@ -178,16 +178,23 @@ except comics.exceptions.InvalidEndpointError:
     print("Whoops, an invalid endpoint was queried.")
 ```
 
-An exception will be thrown if GoComics' CDN rejects the request (HTTP 403, HTTP 429 rate limiting, or an anti-bot challenge that never resolves). This is not retried, since it depends on your client and network rather than the date:
+An exception will be thrown if GoComics' CDN rejects the request (HTTP 403, HTTP 429 rate limiting, or an anti-bot challenge that never resolves). This is not retried, since it depends on your client and network rather than the date. The exception exposes the CDN's `status_code` and `headers`, and on an HTTP 429 a `retry_after` value (seconds, parsed from the `Retry-After` header) so you can back off for the right amount of time:
 
 ```python
+import time
+
 import comics
 
 try:
     garfield = comics.search("garfield", date="2020-05-05")
     garfield.download()
-except comics.exceptions.ComicsBlockedError:
-    print("GoComics rejected this request. Wait a while or try a different network.")
+except comics.exceptions.ComicsBlockedError as error:
+    if error.status_code == 429:
+        wait = error.retry_after or 60
+        print(f"Rate limited by GoComics. Waiting {wait} seconds before retrying.")
+        time.sleep(wait)
+    else:
+        print("GoComics rejected this request. Wait a while or try a different network.")
 ```
 
 An exception will be thrown if Playwright fails to fetch a comic (e.g., browser not installed or page error):
