@@ -5,9 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "comics"
 dynamic = ["version"]
-description = "GoComics API wrapper"
+description = "Download comic strips from GoComics in Python"
 readme = "README.md"
 requires-python = ">=3.8"
+keywords = [
+    "gocomics",
+    "comics",
+    "comic strips",
+    "comic strip",
+    "download comics",
+    "scraper",
+    "web scraping",
+]
 authors = [{ name = "Ira Horecka", email = "ira89@icloud.com" }]
 dependencies = [
     "beautifulsoup4>=4.11.0,<5.0.0",
@@ -15,6 +24,7 @@ dependencies = [
     "Pillow>=9.2.0,<13.0.0",
     "python-dateutil>=2.8.0,<4.0.0",
     "requests>=2.28.0,<3.0.0",
+    "urllib3>=1.26.0,<3.0.0",
     "playwright>1.41.0,<2.0.0"
 ]
 classifiers = [
@@ -35,6 +45,8 @@ text = "MIT"
 
 [project.urls]
 "Homepage" = "https://github.com/irahorecka/comics"
+"Source" = "https://github.com/irahorecka/comics"
+"Issues" = "https://github.com/irahorecka/comics/issues"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
