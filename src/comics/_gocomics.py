@@ -422,12 +422,25 @@ class ComicsAPI:
         Returns:
             requests.models.Response: Response object for the queried URL.
         """
+        def _page_response(html):
+            # Playwright can't hand back the raw bytes requests expects, so wrap the rendered
+            # HTML in a Response-shaped object the extraction code can read.
+            resp = MagicMock(spec=Response)
+            resp.status_code = 400
+            resp.text = html
+            resp.content = html.encode()
+            return resp
+
         with sync_playwright() as p:
             # Try any of the following browsers. If one of them succeeds, go ahead; otherwise collect the last error.
             browsers = [p.webkit, p.firefox, p.chromium]
             last_error = None
             blocked = []
             blocked_response = None
+            # A page that cleared the challenge but never rendered og:image (e.g. a slow or
+            # half render). Kept so a later engine can supersede it, and returned as a last
+            # resort so extraction raises the usual InvalidDateError.
+            incomplete_page = None
             for browser in browsers:
                 launched_browser = None
                 try:
@@ -439,10 +452,14 @@ class ComicsAPI:
                         # to be 200). The challenge page sets data-pow on <body>; the real
                         # comic page does not. We wait until it disappears, which signals the
                         # PoW was submitted and the CDN redirected back to the actual page.
-                        if page.evaluate("document.body.hasAttribute('data-pow')"):
+                        if page.evaluate("!!document.body && document.body.hasAttribute('data-pow')"):
                             try:
+                                # Guard document.body: during the challenge redirect it is
+                                # briefly null, and on WebKit the thrown "null is not an object"
+                                # aborts the wait instead of retrying. A null body means the next
+                                # document hasn't attached yet, so keep waiting.
                                 page.wait_for_function(
-                                    "() => !document.body.hasAttribute('data-pow')",
+                                    "() => document.body && !document.body.hasAttribute('data-pow')",
                                     timeout=20000,
                                 )
                             except PlaywrightTimeoutError:
@@ -468,16 +485,19 @@ class ComicsAPI:
                         # or half-rendered HTML and a spurious InvalidDateError. Wait for the tag so
                         # the content we read is the real comic page; a missing date never renders
                         # it, so the timeout simply falls through to the usual extraction error.
-                        with contextlib.suppress(PlaywrightTimeoutError):
+                        try:
                             page.wait_for_selector(
                                 "meta[property='og:image']", state="attached", timeout=10000
                             )
-                        st = page.content()
-                        resp = MagicMock(spec=Response)
-                        resp.status_code = 400
-                        resp.text = st
-                        resp.content = str.encode(st)
-                        return resp
+                        except PlaywrightTimeoutError:
+                            # og:image hasn't rendered. On a slow machine an engine can fall
+                            # behind here, above all right after the challenge redirect, so
+                            # returning this page now would raise a spurious InvalidDateError.
+                            # Keep it as a fallback but let the remaining engines try to produce
+                            # a fully rendered page.
+                            incomplete_page = page.content()
+                            continue
+                        return _page_response(page.content())
                 except (PlaywrightError, PlaywrightTimeoutError) as ex:
                     last_error = ex
                     print(f"Playwright error with {browser.name}: {ex}")
@@ -493,6 +513,12 @@ class ComicsAPI:
                     status_code=getattr(blocked_response, "status", None),
                     headers=getattr(blocked_response, "headers", None),
                 )
+
+            # Every engine cleared the challenge but none rendered og:image in time. Hand back
+            # the last page so extraction raises the usual InvalidDateError, which also covers a
+            # genuinely missing date that never renders the tag.
+            if incomplete_page is not None:
+                return _page_response(incomplete_page)
 
             base_msg = (
                 "Ensure Playwright browsers are installed by running:\n\n"
